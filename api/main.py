@@ -1,4 +1,4 @@
-"""Hostwatch: local dashboard for Claude Code and OpenCode sessions, disks and USB cards."""
+"""Hostwatch: local dashboard for Claude Code, OpenCode and Kiro sessions, disks and USB cards."""
 
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ from .claude_sessions import ClaudeStore
 from .commits import GitHistory, session_commits
 from .common import Commit, Parsed, iso, resume_command, segments, topics
 from .host import HostAgent, HostError
+from .kiro_sessions import KiroStore
 from .opencode_sessions import OpenCodeStore
 
-Source = Literal["claude", "opencode"]
+Source = Literal["claude", "opencode", "kiro"]
 # Unmounting waits for writes still on their way to the card, which can take minutes.
 ACTION_TIMEOUT = 660.0
 
@@ -28,6 +29,7 @@ ACTION_TIMEOUT = 660.0
 class Settings:
     claude_dir: Path
     opencode_db: Path
+    kiro_dir: Path
     ui_dist: Path
     agent_socket: Path = Path("/run/hostwatch/agent.sock")
     home: str = ""
@@ -41,6 +43,7 @@ class Settings:
         return cls(
             claude_dir=Path(os.environ.get("CLAUDE_PROJECTS_DIR") or f"{home}/.claude/projects"),
             opencode_db=Path(os.environ.get("OPENCODE_DB") or f"{home}/.local/share/opencode/opencode.db"),
+            kiro_dir=Path(os.environ.get("KIRO_SESSIONS_DIR") or f"{home}/.kiro/sessions"),
             ui_dist=Path(os.environ.get("UI_DIST") or Path(__file__).resolve().parent.parent / "ui" / "dist"),
             agent_socket=Path(os.environ.get("AGENT_SOCKET") or "/run/hostwatch/agent.sock"),
             home=home,
@@ -92,6 +95,7 @@ def summary(parsed: Parsed, commits: list[Commit], gap: float) -> dict[str, obje
         "models": parsed.models,
         "tokens": parsed.tokens,
         "cost": parsed.cost,
+        "credits": parsed.credits,
         "subagents": parsed.subagents,
         "archived": parsed.archived,
         "resume": resume_command(parsed.source, parsed.directory, parsed.id),
@@ -102,8 +106,12 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="Hostwatch", docs_url=None, redoc_url=None, openapi_url=None)
     # Localhost only: a page on another site that rebinds its DNS to 127.0.0.1 gets a 400.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
-    stores = {"claude": ClaudeStore(settings.claude_dir), "opencode": OpenCodeStore(settings.opencode_db)}
-    paths = {"claude": settings.claude_dir, "opencode": settings.opencode_db}
+    stores = {
+        "claude": ClaudeStore(settings.claude_dir),
+        "opencode": OpenCodeStore(settings.opencode_db),
+        "kiro": KiroStore(settings.kiro_dir),
+    }
+    paths = {"claude": settings.claude_dir, "opencode": settings.opencode_db, "kiro": settings.kiro_dir}
     history = GitHistory()
     agent = HostAgent(settings.agent_socket)
 

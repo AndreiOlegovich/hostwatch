@@ -1,4 +1,4 @@
-"""Shapes and text helpers shared by the Claude Code and OpenCode readers."""
+"""Shapes and text helpers shared by the Claude Code, OpenCode and Kiro readers."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ class Commit:
 
 @dataclass
 class Item:
-    """One transcript row: user, assistant, tool, command or event."""
+    """One transcript row: user, assistant, tool, command, event or interrupt (a reply cut short)."""
 
     kind: str
     time: float | None
@@ -78,6 +78,7 @@ class Parsed:
     transcript_commits: list[Commit] = field(default_factory=list)
     tokens: dict[str, int] = field(default_factory=dict)
     cost: float | None = None
+    credits: float | None = None
     subagents: int = 0
     archived: bool = False
     items: list[Item] = field(default_factory=list)
@@ -156,7 +157,8 @@ def topics(prompts: list[str]) -> list[str]:
 
 
 def resume_command(source: str, directory: str, session_id: str) -> str:
-    tool = f"claude --resume {session_id}" if source == "claude" else f"opencode --session {session_id}"
+    tools = {"claude": "claude --resume", "opencode": "opencode --session", "kiro": "kiro-cli chat --resume-id"}
+    tool = f"{tools[source]} {session_id}"
     return f"cd {shlex.quote(directory)} && {tool}" if directory else tool
 
 

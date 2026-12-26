@@ -14,6 +14,7 @@ EDIT_TOOLS = {"Edit", "MultiEdit", "NotebookEdit", "Write"}
 SHELL_TOOLS = {"Bash"}
 COMPACTED = "This session is being continued from a previous conversation"
 TAG = re.compile(r"<(command-name|command-args|bash-input)>(.*?)</\1>", re.DOTALL)
+INTERRUPTED = "[Request interrupted"
 NOT_A_PROMPT = re.compile(r"^<(local-command-[a-z]+|bash-std(?:out|err)|task-notification|system-reminder)>")
 
 
@@ -35,7 +36,7 @@ def session_files(root: Path) -> dict[str, Path]:
 
 
 def classify(entry: dict, text: str, when: float | None) -> Item | None:
-    """Sort a user entry's text into a prompt, a slash or ! command, an event, or noise."""
+    """Sort a user entry's text into a prompt, a slash or ! command, an event, an interrupt, or noise."""
     origin = entry.get("origin")
     kind = origin.get("kind") if isinstance(origin, dict) else None
     stripped = text.strip()
@@ -43,6 +44,8 @@ def classify(entry: dict, text: str, when: float | None) -> Item | None:
         return Item("event", when, "Context compacted; the conversation continues from a summary")
     if entry.get("isMeta") or kind not in (None, "human") or not stripped:
         return None
+    if stripped.startswith(INTERRUPTED):
+        return Item("interrupt", when, stripped)
     tags = {match.group(1): match.group(2).strip() for match in TAG.finditer(stripped)}
     if "command-name" in tags:
         return Item("command", when, f"{tags['command-name']} {tags.get('command-args', '')}".strip())

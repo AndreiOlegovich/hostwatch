@@ -576,6 +576,27 @@ section h2 {
   font-weight: 600;
 }
 
+/* Contents and the way back to them */
+.contents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 16px 0;
+}
+
+.detail section,
+.transcript .row {
+  scroll-margin-top: 12px;
+}
+
+.to-top {
+  position: sticky;
+  bottom: 16px;
+  display: block;
+  margin: 16px 0 0 auto;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+}
+
 /* Transcript */
 .transcript {
   display: grid;

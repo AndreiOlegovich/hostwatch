@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CopyButton } from "./CopyButton.jsx";
 import { CardsPage, DisksPage } from "./Devices.jsx";
 import { DocsPage } from "./Docs.jsx";
@@ -7,6 +7,7 @@ import { dateFormat, getJSON, plural, sameDay, shortDateFormat, timeFormat } fro
 const SOURCES = [
   { id: "claude", label: "Claude Code" },
   { id: "opencode", label: "OpenCode" },
+  { id: "kiro", label: "Kiro" },
 ];
 const SORTS = {
   recent: { label: "Last active", value: (s) => Date.parse(s.ended || 0) },
@@ -29,7 +30,7 @@ const PAGES = [
 function readRoute() {
   const page = window.location.hash.match(/^#\/(disks|cards|docs)$/);
   if (page) return { page: page[1], source: "claude", id: null };
-  const match = window.location.hash.match(/^#\/(claude|opencode)(?:\/([A-Za-z0-9_-]+))?$/);
+  const match = window.location.hash.match(/^#\/(claude|opencode|kiro)(?:\/([A-Za-z0-9_-]+))?$/);
   return { page: "sessions", source: match ? match[1] : "claude", id: match?.[2] ?? null };
 }
 
@@ -156,7 +157,7 @@ function LongText({ text, limit = 900 }) {
   );
 }
 
-function TranscriptRow({ item }) {
+function TranscriptRow({ item, rowRef }) {
   const time = item.time ? timeFormat.format(new Date(item.time)) : "";
   if (item.kind === "tool") {
     return (
@@ -167,6 +168,13 @@ function TranscriptRow({ item }) {
     );
   }
   if (item.kind === "event") return <li className="row event">{item.text}</li>;
+  if (item.kind === "interrupt") {
+    return (
+      <li className="row event" ref={rowRef}>
+        {item.text}
+      </li>
+    );
+  }
   if (item.kind === "command") {
     return (
       <li className="row command">
@@ -176,7 +184,7 @@ function TranscriptRow({ item }) {
     );
   }
   return (
-    <li className={`row ${item.kind}`}>
+    <li className={`row ${item.kind}`} ref={rowRef}>
       <div className="row-head">
         <span className="who">{item.kind === "user" ? "You" : "Assistant"}</span>
         <time>{time}</time>
@@ -186,15 +194,54 @@ function TranscriptRow({ item }) {
   );
 }
 
-function Transcript({ items }) {
+// Where "Your latest prompt" goes: the last written message, or the interrupt the session ended on.
+function latestPrompt(items) {
+  const last = items.findLast((item) => ["user", "assistant", "interrupt"].includes(item.kind));
+  return last?.kind === "interrupt" ? last : items.findLast((item) => item.kind === "user");
+}
+
+function scrollToRef(ref) {
+  ref.current?.scrollIntoView({ block: "start" });
+}
+
+// The page's address is its route, so these are buttons that scroll rather than #anchor links.
+function Contents({ entries, navRef }) {
+  return (
+    <nav className="contents" aria-label="Contents" ref={navRef}>
+      {entries.map(([label, ref]) => (
+        <button key={label} type="button" className="btn small" onClick={() => scrollToRef(ref)}>
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+// Shown once the contents have scrolled out of view.
+function TopButton({ navRef }) {
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setAway(!entry.isIntersecting));
+    observer.observe(navRef.current);
+    return () => observer.disconnect();
+  }, [navRef]);
+  if (!away) return null;
+  return (
+    <button type="button" className="btn to-top" onClick={() => navRef.current.scrollIntoView({ block: "center" })}>
+      ↑ Top
+    </button>
+  );
+}
+
+function Transcript({ items, sectionRef, latest, latestRef }) {
   const [view, setView] = useState("conversation");
   const shown = items.filter((item) => {
     if (view === "all") return true;
-    if (view === "prompts") return item.kind === "user" || item.kind === "command";
+    if (view === "prompts") return ["user", "command", "interrupt"].includes(item.kind);
     return item.kind !== "tool";
   });
   return (
-    <section>
+    <section ref={sectionRef}>
       <div className="section-head">
         <h2>Transcript</h2>
         <div className="segmented" role="group" aria-label="Transcript view">
@@ -210,7 +257,7 @@ function Transcript({ items }) {
       ) : (
         <ol className="transcript">
           {shown.map((item, index) => (
-            <TranscriptRow key={index} item={item} />
+            <TranscriptRow key={index} item={item} rowRef={item === latest ? latestRef : undefined} />
           ))}
         </ol>
       )}
@@ -256,6 +303,13 @@ function CommitList({ commits, directory, graceMinutes }) {
 function SessionDetail({ source, id, home, graceMinutes }) {
   const [state, setState] = useState({ loading: true });
   const [allFiles, setAllFiles] = useState(false);
+  const contentsRef = useRef(null);
+  const topicsRef = useRef(null);
+  const commitsRef = useRef(null);
+  const filesRef = useRef(null);
+  const toolsRef = useRef(null);
+  const transcriptRef = useRef(null);
+  const latestRef = useRef(null);
   useEffect(() => {
     let live = true;
     setState({ loading: true });
@@ -282,6 +336,15 @@ function SessionDetail({ source, id, home, graceMinutes }) {
     .map(([key, value]) => `${key.replace("_", " ")}: ${value.toLocaleString()}`)
     .join("\n");
   const files = allFiles ? s.files : s.files.slice(0, 16);
+  const latest = latestPrompt(s.transcript);
+  const contents = [
+    ["Topics", topicsRef, s.topics.length],
+    ["Commits", commitsRef, s.commit_list.length],
+    ["Files changed", filesRef, s.files.length],
+    ["Tools", toolsRef, s.tools.length],
+    ["Transcript", transcriptRef, s.transcript.length],
+    ["Your latest prompt", latestRef, latest],
+  ].filter(([, , present]) => present);
   return (
     <article className="detail">
       {back}
@@ -312,6 +375,8 @@ function SessionDetail({ source, id, home, graceMinutes }) {
         <p className="hint">Paste it into a terminal on this machine to continue the session where it stopped.</p>
       </section>
 
+      <Contents entries={contents} navRef={contentsRef} />
+
       <dl className="stats">
         <div>
           <dt>Prompts</dt>
@@ -329,12 +394,19 @@ function SessionDetail({ source, id, home, graceMinutes }) {
           <dt>Tool calls</dt>
           <dd>{s.tool_calls}</dd>
         </div>
-        <div title={tokenTitle}>
-          <dt>Tokens in / out</dt>
-          <dd>
-            {compact(tokensIn)} / {compact(s.tokens.output || 0)}
-          </dd>
-        </div>
+        {source === "kiro" ? (
+          <div>
+            <dt>Credits</dt>
+            <dd>{s.credits === null ? "–" : s.credits.toFixed(2)}</dd>
+          </div>
+        ) : (
+          <div title={tokenTitle}>
+            <dt>Tokens in / out</dt>
+            <dd>
+              {compact(tokensIn)} / {compact(s.tokens.output || 0)}
+            </dd>
+          </div>
+        )}
         {s.cost !== null && (
           <div>
             <dt>Cost</dt>
@@ -349,7 +421,7 @@ function SessionDetail({ source, id, home, graceMinutes }) {
         )}
       </dl>
 
-      <section>
+      <section ref={topicsRef}>
         <h2>Topics</h2>
         {s.topics.length ? (
           <ol className="topics">
@@ -362,13 +434,13 @@ function SessionDetail({ source, id, home, graceMinutes }) {
         )}
       </section>
 
-      <section>
+      <section ref={commitsRef}>
         <h2>Commits</h2>
         <CommitList commits={s.commit_list} directory={s.directory} graceMinutes={graceMinutes} />
       </section>
 
       {s.files.length > 0 && (
-        <section>
+        <section ref={filesRef}>
           <h2>Files changed</h2>
           <ul className="files">
             {files.map((file) => (
@@ -386,7 +458,7 @@ function SessionDetail({ source, id, home, graceMinutes }) {
       )}
 
       {s.tools.length > 0 && (
-        <section>
+        <section ref={toolsRef}>
           <h2>Tools</h2>
           <ul className="chips">
             {s.tools.map(([name, count]) => (
@@ -398,7 +470,8 @@ function SessionDetail({ source, id, home, graceMinutes }) {
         </section>
       )}
 
-      <Transcript items={s.transcript} />
+      <Transcript items={s.transcript} sectionRef={transcriptRef} latest={latest} latestRef={latestRef} />
+      <TopButton navRef={contentsRef} />
     </article>
   );
 }

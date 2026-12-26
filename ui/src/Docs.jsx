@@ -19,6 +19,13 @@ const SOURCES = [
     info: "opencode",
   },
   {
+    page: "Kiro",
+    what: "Kiro CLI sessions: session.json and messages.jsonl in one folder per session",
+    where: (home) => `${home}/.kiro/sessions/*/sess_*/`,
+    how: "Mounted read-only; the rest of ~/.kiro is not",
+    info: "kiro",
+  },
+  {
     page: "Sessions",
     what: "Commits made while a session was active, and commits git printed inside it",
     where: () => "Each git repository a session worked in",

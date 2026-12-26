@@ -7,8 +7,8 @@
 
 Standard library only, so it runs on the host Python. The container gets read-only
 mounts of the Claude Code transcripts, the OpenCode database (the rest of its folder,
-auth.json included, is covered) and each git repository a session worked in, at their
-host paths. Disks and USB cards come from agent.py, which runs on the host as the
+auth.json included, is covered), the Kiro sessions folder and each git repository a
+session worked in, at their host paths. Disks and USB cards come from agent.py, which runs on the host as the
 systemd user service hostwatch-agent (the container can't mount anything) and answers
 on a socket in $XDG_RUNTIME_DIR/hostwatch, the one folder of it the container sees.
 """
@@ -47,6 +47,10 @@ def claude_projects() -> Path:
 def opencode_dir() -> Path:
     base = os.environ.get("XDG_DATA_HOME")
     return (Path(base) if base else Path.home() / ".local" / "share") / "opencode"
+
+
+def kiro_sessions() -> Path:
+    return Path.home() / ".kiro" / "sessions"
 
 
 def agent_dir() -> Path:
@@ -97,8 +101,8 @@ def git(cwd: str, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def session_dirs(projects: Path, opencode: Path) -> set[str]:
-    """Every working directory a Claude Code or OpenCode session recorded."""
+def session_dirs(projects: Path, opencode: Path, kiro: Path) -> set[str]:
+    """Every working directory a Claude Code, OpenCode or Kiro session recorded."""
     dirs: set[str] = set()
     for path in projects.glob("*/*.jsonl"):
         try:
@@ -108,6 +112,19 @@ def session_dirs(projects: Path, opencode: Path) -> set[str]:
         for raw in set(CWD_FIELD.findall(data)):
             with suppress(ValueError):
                 dirs.add(json.loads(b'"' + raw + b'"'))
+    for path in kiro.glob("*/sess_*/session.json"):
+        with suppress(OSError, ValueError, AttributeError, TypeError):
+            dirs.update(root for root in json.loads(path.read_bytes())["rootPaths"] if isinstance(root, str))
+    for path in kiro.glob("*/sess_*/messages.jsonl"):
+        try:
+            lines = path.read_bytes().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            with suppress(ValueError, AttributeError, KeyError, TypeError):
+                cwd = json.loads(line)["payload"]["args"]["cwd"]
+                if isinstance(cwd, str) and cwd.startswith("/"):
+                    dirs.add(cwd)
     db = opencode / "opencode.db"
     if db.is_file():
         try:
@@ -164,7 +181,7 @@ def opencode_mounts(opencode: Path) -> list[str]:
 
 
 def run_args(
-    port: int, grace: float, projects: Path, opencode: Path, repos: list[str], agent: Path | None
+    port: int, grace: float, projects: Path, opencode: Path, kiro: Path, repos: list[str], agent: Path | None
 ) -> list[str]:
     home = str(Path.home())
     env = {
@@ -172,6 +189,7 @@ def run_args(
         "HOST_HOME": home,
         "CLAUDE_PROJECTS_DIR": str(projects),
         "OPENCODE_DB": str(opencode / "opencode.db"),
+        "KIRO_SESSIONS_DIR": str(kiro),
         "COMMIT_GRACE_MINUTES": str(grace),
     }
     mounts = []
@@ -179,6 +197,8 @@ def run_args(
         mounts.append(bind(projects, projects))
     if opencode.is_dir():
         mounts += opencode_mounts(opencode)
+    if kiro.is_dir():
+        mounts.append(bind(kiro, kiro))
     mounts += [bind(repo, repo) for repo in repos]
     if agent:
         env["AGENT_SOCKET"] = f"{AGENT_DIR_IN_CONTAINER}/agent.sock"
@@ -224,21 +244,21 @@ def wait_ready(url: str, seconds: float) -> bool:
 
 
 def up(args: argparse.Namespace) -> int:
-    projects, opencode = claude_projects(), opencode_dir()
-    if not projects.is_dir() and not opencode.is_dir():
-        print(f"error: neither {projects} nor {opencode} exists", file=sys.stderr)
+    projects, opencode, kiro = claude_projects(), opencode_dir(), kiro_sessions()
+    if not any(path.is_dir() for path in (projects, opencode, kiro)):
+        print(f"error: none of {projects}, {opencode} or {kiro} exists", file=sys.stderr)
         return 1
-    repos = repo_mounts(session_dirs(projects, opencode), str(Path.home()))
+    repos = repo_mounts(session_dirs(projects, opencode, kiro), str(Path.home()))
     if not args.no_build:
         print(f"Building image {NAME} (first build pulls Node and Python images)...")
         if subprocess.run(["docker", "build", "-t", NAME, str(HERE)], check=False).returncode:
             return 1
     agent = start_agent()
     subprocess.run(["docker", "rm", "-f", NAME], capture_output=True, check=False)
-    if subprocess.run(run_args(args.port, args.grace, projects, opencode, repos, agent), check=False).returncode:
+    if subprocess.run(run_args(args.port, args.grace, projects, opencode, kiro, repos, agent), check=False).returncode:
         return 1
     print("Read-only mounts:")
-    for path in [projects, opencode, *repos, *([agent] if agent else [])]:
+    for path in [*(p for p in (projects, opencode, kiro) if p.is_dir()), *repos, *([agent] if agent else [])]:
         print(f"  {path}")
     if agent:
         print(f"Host helper: running as the user service {AGENT} (disks and USB cards)")

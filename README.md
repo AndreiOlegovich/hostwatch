@@ -1,6 +1,6 @@
 # Hostwatch
 
-A local dashboard for one Linux machine. It shows your Claude Code and OpenCode
+A local dashboard for one Linux machine. It shows your Claude Code, OpenCode and Kiro CLI
 sessions alongside the git commits made during them, plus the disks and USB cards
 plugged into the computer. It runs in Docker, listens on `127.0.0.1` only, and reads
 your files through read-only mounts.
@@ -9,7 +9,7 @@ your files through read-only mounts.
 
 | Page | What you get |
 | --- | --- |
-| **Claude Code**, **OpenCode** | Every session, newest first, grouped by day: title, topics, active time, prompts, tool calls, files changed, models, tokens and cost. Each session has its transcript (prompts only, conversation, or with tools), the commits made during it, and a copyable command to resume it. |
+| **Claude Code**, **OpenCode**, **Kiro** | Every session, newest first, grouped by day: title, topics, active time, prompts, tool calls, files changed, models, tokens and cost (Kiro: credits). Each session has a contents bar that jumps to its parts and to your latest prompt, its transcript (prompts only, conversation, or with tools), the commits made during it, and a copyable command to resume it. |
 | **Disks** | Disks and partitions with labels, file systems, sizes, free space and mount state. Mount and unmount buttons. |
 | **USB cards** | Cards plugged in now and seen before, with read-only and eject controls. A history built from the kernel log: plug-ins, disconnects, write protection, I/O and file system errors. |
 | **Docs** | Where each page gets its data, and the terminal commands that do the same things. |
@@ -58,7 +58,7 @@ hostwatch() { ~/path/to/hostwatch/hostwatch.py "${@:-up}"; }
 
 ```
 browser ──► 127.0.0.1:8766 ──► container: FastAPI + React UI
-                                  │  read-only mounts: transcripts, OpenCode DB, git repos
+                                  │  read-only mounts: session files, OpenCode DB, git repos
                                   └─ Unix socket ──► agent.py on the host (lsblk, udisksctl, journalctl)
 ```
 
@@ -70,6 +70,7 @@ your user, with a read-only root file system, all capabilities dropped and
 - **The OpenCode database:** `~/.local/share/opencode/opencode.db` (or under
   `$XDG_DATA_HOME`). Everything else in that folder, `auth.json` included, is
   covered by empty mounts, so the container can't see it.
+- **Kiro CLI sessions:** `~/.kiro/sessions`. The rest of `~/.kiro` is not mounted.
 - **Git repositories:** each repository a session worked in. `up` finds them from
   the working directories in the transcripts and mounts the outermost repository
   root. It never mounts your home folder, even if that is itself a repository.
@@ -116,7 +117,7 @@ The project is laid out as follows:
 | --- | --- |
 | `hostwatch.py` | Launcher: finds what to mount, starts the helper and the container |
 | `agent.py` | Host helper: disks, udisks actions and the kernel log, over a Unix socket |
-| `api/` | FastAPI app: Claude Code and OpenCode readers, commit matching, host helper client |
+| `api/` | FastAPI app: Claude Code, OpenCode and Kiro readers, commit matching, host helper client |
 | `ui/` | React UI, built with Vite |
 | `tests/` | pytest tests for the API and the host helper |
 | `Dockerfile` | Two stages: builds the UI with Node, then runs the API on Python 3.12 |

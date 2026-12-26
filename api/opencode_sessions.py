@@ -144,6 +144,9 @@ def parse(conn: sqlite3.Connection, row: sqlite3.Row, full: bool = False) -> Par
                         parsed.items.append(Item("assistant", when, shorten(part["text"], TEXT_CHARS)))
                 elif part.get("type") == "tool":
                     _tool(parsed, part, when, full)
+            error = data.get("error")
+            if full and isinstance(error, dict) and error.get("type") == "aborted":
+                parsed.items.append(Item("interrupt", when, "Reply interrupted"))
         else:
             item = _event(parsed, kind, data, when)
             if item and full:

@@ -12,7 +12,9 @@ MISSING = Path("/nonexistent")
 
 
 def client() -> TestClient:
-    settings = Settings(claude_dir=MISSING, opencode_db=MISSING, ui_dist=MISSING, agent_socket=MISSING / "agent.sock")
+    settings = Settings(
+        claude_dir=MISSING, opencode_db=MISSING, kiro_dir=MISSING, ui_dist=MISSING, agent_socket=MISSING / "agent.sock"
+    )
     return TestClient(create_app(settings), base_url="http://127.0.0.1")
 
 
