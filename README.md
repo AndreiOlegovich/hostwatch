@@ -14,6 +14,19 @@ your files through read-only mounts.
 | **USB cards** | Cards plugged in now and seen before, with read-only and eject controls. A history built from the kernel log: plug-ins, disconnects, write protection, I/O and file system errors. |
 | **Docs** | Where each page gets its data, and the terminal commands that do the same things. |
 
+## Branches, worktrees and containers
+
+Each session lists what it created, recreated or was handed, and whether each still
+exists, is running, is in `main` or has uncommitted changes. Hostwatch only shows
+this and offers commands to copy. The evidence is the session's own commands and
+their output, git's reflogs, creation times, and what the host helper has recorded
+since it started watching. What was deleted before that, and left no trace in a
+transcript, cannot be listed.
+
+A message that hands work over is read for the names in it. A `## Session artifacts`
+table (kind, name, where, created by, state now, handover) is read exactly: only rows
+marked `yours` count as inherited.
+
 ## Requirements
 
 - Linux with a systemd user session (Ubuntu 24.04 is what it is used on)
@@ -76,6 +89,7 @@ your user, with a read-only root file system, all capabilities dropped and
   root. It never mounts your home folder, even if that is itself a repository.
 
 **The host helper** (`agent.py`) does what a locked-down container can't: list
+list branches, worktrees and containers, list
 disks, mount and unmount through udisks (the same service the Files app uses, so no
 password is needed for your own drives), and read the kernel log. It runs as the
 user service `hostwatch-agent` and answers on a socket in
@@ -84,6 +98,8 @@ the container sees that folder only. It keeps a small amount of state in
 `~/.local/state/hostwatch/`:
 
 - `cards.json`: cards seen and which ones to keep read-only.
+- `artifacts-history.json`: branches, worktrees and containers seen, so that deleted
+  ones are still known. It is checked every 15 seconds while the helper runs.
 - `kernel-history.json`: what earlier boots' kernel logs said, so each boot is read
   once. Delete it to read the journal again.
 
@@ -117,6 +133,7 @@ The project is laid out as follows:
 | --- | --- |
 | `hostwatch.py` | Launcher: finds what to mount, starts the helper and the container |
 | `agent.py` | Host helper: disks, udisks actions and the kernel log, over a Unix socket |
+| `agent_repos.py` | Host helper: branches, worktrees and containers, and their record |
 | `api/` | FastAPI app: Claude Code, OpenCode and Kiro readers, commit matching, host helper client |
 | `ui/` | React UI, built with Vite |
 | `tests/` | pytest tests for the API and the host helper |

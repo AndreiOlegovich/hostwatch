@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Artifacts } from "./Artifacts.jsx";
 import { CopyButton } from "./CopyButton.jsx";
 import { CardsPage, DisksPage } from "./Devices.jsx";
 import { DocsPage } from "./Docs.jsx";
@@ -109,6 +110,13 @@ function SessionCard({ session, selected, home }) {
         <span>{plural(session.prompts, "prompt")}</span>
         <span className={session.commits ? "has-commits" : ""}>{plural(session.commits, "commit")}</span>
         <span>{plural(session.files_changed, "file")}</span>
+        {(session.left_over > 0 || session.inherited_left > 0) && (
+          <span className="tag gone">
+            {[session.left_over && `${session.left_over} left over`, session.inherited_left && `${session.inherited_left} inherited`]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        )}
         {session.archived && <span className="tag">archived</span>}
         <CopyButton text={session.resume} label="Copy command" className="btn small copy" />
       </div>
@@ -308,6 +316,7 @@ function SessionDetail({ source, id, home, graceMinutes }) {
   const commitsRef = useRef(null);
   const filesRef = useRef(null);
   const toolsRef = useRef(null);
+  const artifactsRef = useRef(null);
   const transcriptRef = useRef(null);
   const latestRef = useRef(null);
   useEffect(() => {
@@ -340,6 +349,7 @@ function SessionDetail({ source, id, home, graceMinutes }) {
   const contents = [
     ["Topics", topicsRef, s.topics.length],
     ["Commits", commitsRef, s.commit_list.length],
+    ["Branches & containers", artifactsRef, s.artifacts.items.length || s.artifacts.throwaway.length],
     ["Files changed", filesRef, s.files.length],
     ["Tools", toolsRef, s.tools.length],
     ["Transcript", transcriptRef, s.transcript.length],
@@ -438,6 +448,8 @@ function SessionDetail({ source, id, home, graceMinutes }) {
         <h2>Commits</h2>
         <CommitList commits={s.commit_list} directory={s.directory} graceMinutes={graceMinutes} />
       </section>
+
+      <Artifacts found={s.artifacts} sectionRef={artifactsRef} home={home} />
 
       {s.files.length > 0 && (
         <section ref={filesRef}>

@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
+from . import artifacts
 from .common import PATCH_FILE_LINE, TEXT_CHARS, Item, Parsed, shorten, tool_summary
 
 SESSION_ID = re.compile(r"^ses_[A-Za-z0-9]{8,64}$")
@@ -72,12 +73,42 @@ def _tool(parsed: Parsed, part: dict, when: float, full: bool) -> None:
             if isinstance(data.get("workdir"), str) and data["workdir"]:
                 parsed.cwds.add(data["workdir"])
             metadata = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+            _evidence(parsed, data, state, when)
             parsed.add_commits(metadata.get("output"), when)
             for block in state.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "text":
                     parsed.add_commits(block.get("text"), when)
     if full:
         parsed.items.append(Item("tool", when, tool_summary(name, data), name))
+
+
+def _evidence(parsed: Parsed, data: dict, state: dict, when: float) -> None:
+    metadata = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+    texts = [b.get("text", "") for b in state.get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]
+    output = "\n".join([str(metadata.get("output") or ""), *map(str, texts)])
+    times = state.get("time") if isinstance(state.get("time"), dict) else {}
+    end = times["end"] / 1000 if isinstance(times.get("end"), int | float) else when
+    cwd = data.get("workdir") or parsed.directory
+    artifacts.record(parsed, data.get("command"), str(cwd), when, end, output)
+
+
+def _child_commands(conn: sqlite3.Connection, parsed: Parsed) -> None:
+    """Subagents' shell commands: what they create counts for the session."""
+    rows = conn.execute(
+        # IN, not a join: a join reads every message in the database for each session.
+        "SELECT time_created, type, data FROM session_message"
+        " WHERE session_id IN (SELECT id FROM session_v2 WHERE parent_id = ?)"
+        " AND (instr(data, 'git ') OR instr(data, 'docker'))",
+        (parsed.id,),
+    )
+    for created, kind, raw in rows:
+        if kind != "assistant":
+            continue
+        for part in _json(raw).get("content") or []:
+            if isinstance(part, dict) and part.get("type") == "tool" and part.get("name") in SHELL_TOOLS:
+                state = part.get("state") if isinstance(part.get("state"), dict) else {}
+                if isinstance(state.get("input"), dict):
+                    _evidence(parsed, state["input"], state, created / 1000)
 
 
 def _event(parsed: Parsed, kind: str, data: dict, when: float) -> Item | None:
@@ -129,6 +160,7 @@ def parse(conn: sqlite3.Connection, row: sqlite3.Row, full: bool = False) -> Par
             if isinstance(text, str) and text.strip():
                 parsed.touch(when)
                 parsed.prompts.append(shorten(text.strip(), TEXT_CHARS))
+                artifacts.record_prompt(parsed, text.strip(), when)
                 if full:
                     parsed.items.append(Item("user", when, parsed.prompts[-1]))
         elif kind == "assistant":
@@ -151,6 +183,7 @@ def parse(conn: sqlite3.Connection, row: sqlite3.Row, full: bool = False) -> Par
             item = _event(parsed, kind, data, when)
             if item and full:
                 parsed.items.append(item)
+    _child_commands(conn, parsed)
     return parsed
 
 

@@ -576,6 +576,22 @@ section h2 {
   font-weight: 600;
 }
 
+/* Branches, worktrees and containers */
+.artifacts .commits li {
+  grid-template-columns: 1fr auto;
+}
+
+.artifacts h3 {
+  margin: 12px 0 6px;
+  font-size: 12.5px;
+}
+
+.artifact-actions {
+  display: flex;
+  gap: 6px;
+  grid-column: 1 / -1;
+}
+
 /* Contents and the way back to them */
 .contents {
   display: flex;

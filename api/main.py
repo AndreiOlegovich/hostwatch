@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -13,6 +15,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import artifacts
 from .claude_sessions import ClaudeStore
 from .commits import GitHistory, session_commits
 from .common import Commit, Parsed, iso, resume_command, segments, topics
@@ -73,7 +76,7 @@ def same_site(request: Request) -> None:
         raise HTTPException(403, "Refused: the request did not come from the Hostwatch page")
 
 
-def summary(parsed: Parsed, commits: list[Commit], gap: float) -> dict[str, object]:
+def summary(parsed: Parsed, commits: list[Commit], gap: float, found: dict) -> dict[str, object]:
     runs = segments(parsed.times, gap)
     topic_list = topics(parsed.prompts)
     return {
@@ -97,6 +100,8 @@ def summary(parsed: Parsed, commits: list[Commit], gap: float) -> dict[str, obje
         "cost": parsed.cost,
         "credits": parsed.credits,
         "subagents": parsed.subagents,
+        "left_over": found["left_over"] if found["checked"] else None,
+        "inherited_left": found["inherited_left"] if found["checked"] else None,
         "archived": parsed.archived,
         "resume": resume_command(parsed.source, parsed.directory, parsed.id),
     }
@@ -118,6 +123,44 @@ def create_app(settings: Settings) -> FastAPI:
     def commits_of(parsed: Parsed) -> list[Commit]:
         return session_commits(parsed, history, settings.gap, settings.grace)
 
+    snapshots: dict[tuple, tuple[float, dict]] = {}
+    snapshot_lock = threading.Lock()
+    # The page asks for all tabs at once: without this each request would parse the same files.
+    parse_lock = threading.Lock()
+
+    def summaries(store: ClaudeStore | OpenCodeStore | KiroStore) -> list[Parsed]:
+        with parse_lock:
+            return store.summaries()
+
+    def every_session() -> list[Parsed]:
+        found = []
+        for store in stores.values():
+            if store.available():
+                try:
+                    found += summaries(store)
+                except (OSError, sqlite3.Error):
+                    continue
+        return found
+
+    def snapshot(sessions: list[Parsed], dirty: list[str]) -> dict | None:
+        """What the host helper sees now; None without the helper, as the container cannot see Docker."""
+        dirs = {cwd for parsed in sessions for cwd in parsed.cwds}
+        dirs |= {event.directory for parsed in sessions for event in parsed.events if event.directory}
+        tips = sorted(set(artifacts.branch_tips(sessions).values()))
+        body = {"dirs": sorted(dirs), "dirty": dirty, "tips": tips}
+        key = tuple(tuple(value) for value in body.values())
+        with snapshot_lock:
+            cached = snapshots.get(key)
+            if cached and time.monotonic() - cached[0] < 15:
+                return cached[1]
+            try:
+                data = agent.call("POST", "/snapshot", body, 120)
+            except HostError:
+                return None
+            snapshots.clear()
+            snapshots[key] = (time.monotonic(), data)
+            return data
+
     # Plain def endpoints: FastAPI runs them in its thread pool, so parsing does not block the loop.
     @app.get("/api/info")
     def info() -> dict[str, object]:
@@ -136,11 +179,18 @@ def create_app(settings: Settings) -> FastAPI:
         if not store.available():
             return {"sessions": [], "error": f"{paths[source]} is not there (not mounted?)"}
         try:
-            parsed = store.summaries()
+            parsed = summaries(store)
         except (OSError, sqlite3.Error) as exc:
             return {"sessions": [], "error": f"cannot read {paths[source]}: {exc}"}
         parsed.sort(key=lambda p: max(p.times, default=0), reverse=True)
-        return {"sessions": [summary(p, commits_of(p), settings.gap) for p in parsed], "error": None}
+        others = every_session()
+        seen = snapshot(others, [])
+        owned, ends = artifacts.owners(others), artifacts.branch_tips(others)
+        sessions = [
+            summary(p, commits_of(p), settings.gap, artifacts.assemble(p, seen, owned, settings.gap, ends))
+            for p in parsed
+        ]
+        return {"sessions": sessions, "error": None}
 
     @app.get("/api/sessions/{source}/{session_id}")
     def session_detail(source: Source, session_id: str) -> dict[str, object]:
@@ -151,7 +201,16 @@ def create_app(settings: Settings) -> FastAPI:
         if parsed is None:
             raise HTTPException(404, "No such session")
         commits = commits_of(parsed)
-        data = summary(parsed, commits, settings.gap)
+        others = every_session()
+        owned = artifacts.owners(others)
+        seen = snapshot(others, [])
+        ends = artifacts.branch_tips(others)
+        found = artifacts.assemble(parsed, seen, owned, settings.gap, ends)
+        paths_shown = [item["name"] for item in found["items"] if item["kind"] == "worktree"]
+        if paths_shown:
+            found = artifacts.assemble(parsed, snapshot(others, paths_shown), owned, settings.gap, ends)
+        data = summary(parsed, commits, settings.gap, found)
+        data["artifacts"] = found
         data.update(
             {
                 "commit_list": [commit.to_json() for commit in commits],

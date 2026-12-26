@@ -7,6 +7,7 @@ import re
 import threading
 from pathlib import Path
 
+from . import artifacts
 from .common import TEXT_CHARS, Item, Parsed, parse_iso, shorten, tool_summary
 
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -94,8 +95,45 @@ def _assistant(parsed: Parsed, message: dict, when: float | None, state: dict, f
                 parsed.add_file(data.get("file_path") or data.get("notebook_path"))
             if name in SHELL_TOOLS:
                 state["shell"].add(block.get("id"))
+                if isinstance(data, dict):
+                    state["pending"][block.get("id")] = (data.get("command"), state["cwd"], when)
+            if name == "Read" and isinstance(data, dict):
+                state["reads"][block.get("id")] = data.get("file_path")
             if full:
                 parsed.items.append(Item("tool", when, tool_summary(name, data), name))
+
+
+def _result(parsed: Parsed, entry: dict, block: dict, when: float | None, state: dict) -> None:
+    key = block.get("tool_use_id")
+    if key in state["pending"]:
+        command, cwd, start = state["pending"].pop(key)
+        result = entry.get("toolUseResult")
+        streams = [result.get("stdout"), result.get("stderr")] if isinstance(result, dict) else []
+        output = "\n".join(str(s) for s in streams if s) or _block_text(block.get("content"))
+        artifacts.record(parsed, command, cwd, start, when, output)
+    elif key in state["reads"]:
+        artifacts.record_read(parsed, state["reads"].pop(key), _block_text(block.get("content")), when)
+
+
+def _subagent_commands(parsed: Parsed, folder: Path) -> None:
+    for path in folder.glob("*.jsonl"):
+        state: dict = {"pending": {}, "reads": {}}
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if '"tool_use' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    content = entry["message"]["content"]
+                    when = parse_iso(entry.get("timestamp"))
+                    for block in content:
+                        if block.get("type") == "tool_use" and block.get("name") in SHELL_TOOLS:
+                            cwd = entry.get("cwd") or parsed.directory
+                            state["pending"][block.get("id")] = (block["input"].get("command"), cwd, when)
+                        elif block.get("type") == "tool_result":
+                            _result(parsed, entry, block, when, state)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
 
 
 def _user(parsed: Parsed, entry: dict, message: dict, when: float | None, state: dict, full: bool) -> None:
@@ -107,6 +145,9 @@ def _user(parsed: Parsed, entry: dict, message: dict, when: float | None, state:
                 if isinstance(result, dict):
                     parsed.add_commits(result.get("stdout"), when)
                 parsed.add_commits(_block_text(block.get("content")), when)
+        for block in content:
+            if isinstance(block, dict):
+                _result(parsed, entry, block, when, state)
         return
     text = _block_text(content)
     if "<bash-stdout>" in text:
@@ -116,13 +157,14 @@ def _user(parsed: Parsed, entry: dict, message: dict, when: float | None, state:
         return
     if item.kind == "user":
         parsed.prompts.append(item.text)
+        artifacts.record_prompt(parsed, text.strip(), when)
     if full:
         parsed.items.append(item)
 
 
 def parse(path: Path, full: bool = False) -> Parsed:
     parsed = Parsed(source="claude", id=path.stem)
-    state: dict[str, set] = {"messages": set(), "shell": set()}
+    state: dict = {"messages": set(), "shell": set(), "pending": {}, "reads": {}, "cwd": ""}
     folder = path.parent.name
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -143,6 +185,7 @@ def parse(path: Path, full: bool = False) -> Parsed:
             cwd = entry.get("cwd")
             if isinstance(cwd, str) and cwd:
                 parsed.cwds.add(cwd)
+                state["cwd"] = cwd
                 if not parsed.directory or (project_key(cwd) == folder != project_key(parsed.directory)):
                     parsed.directory = cwd
             branch = entry.get("gitBranch")
@@ -156,6 +199,7 @@ def parse(path: Path, full: bool = False) -> Parsed:
     subagents = path.with_suffix("") / "subagents"
     if subagents.is_dir():
         parsed.subagents = sum(1 for _ in subagents.glob("*.jsonl"))
+        _subagent_commands(parsed, subagents)
     return parsed
 
 

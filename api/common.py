@@ -82,6 +82,12 @@ class Parsed:
     subagents: int = 0
     archived: bool = False
     items: list[Item] = field(default_factory=list)
+    # Evidence for branches, worktrees and containers; see artifacts.py.
+    events: list = field(default_factory=list)
+    spans: list[tuple[float, float, str, bool]] = field(default_factory=list)
+    handovers: list[tuple[float, str]] = field(default_factory=list)
+    # The last commit git printed for each branch: what a deleted branch can still be judged by.
+    tips: dict[str, tuple[float, str]] = field(default_factory=dict)
 
     def touch(self, when: float | None) -> None:
         if when:

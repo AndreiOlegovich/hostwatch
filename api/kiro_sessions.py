@@ -12,6 +12,7 @@ import re
 import threading
 from pathlib import Path
 
+from . import artifacts
 from .common import TEXT_CHARS, Item, Parsed, parse_iso, shorten, tool_summary
 
 SESSION_ID = re.compile(r"^sess_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -57,11 +58,12 @@ def _user(parsed: Parsed, payload: dict, when: float | None, full: bool) -> None
             parsed.items.append(Item("event", when, NOTIFICATION))
     elif isinstance(text, str) and text.strip():
         parsed.prompts.append(shorten(text.strip(), TEXT_CHARS))
+        artifacts.record_prompt(parsed, text.strip(), when)
         if full:
             parsed.items.append(Item("user", when, parsed.prompts[-1]))
 
 
-def _tool(parsed: Parsed, payload: dict, when: float | None, shell: set, full: bool) -> None:
+def _tool(parsed: Parsed, payload: dict, when: float | None, shell: dict, full: bool) -> None:
     name = str(payload.get("toolName") or "tool")
     data = _dict(payload.get("args"))
     # Tools loaded on demand are called through a wrapper named tool_call.
@@ -74,9 +76,11 @@ def _tool(parsed: Parsed, payload: dict, when: float | None, shell: set, full: b
         if isinstance(path, str) and path:
             parsed.add_file(os.path.normpath(os.path.join(parsed.directory, path)))
     if name in SHELL_TOOLS:
-        shell.add(payload.get("toolCallId"))
+        cwd = parsed.directory
         if isinstance(data.get("cwd"), str) and data["cwd"]:
-            parsed.cwds.add(os.path.join(parsed.directory, data["cwd"]))
+            cwd = os.path.join(parsed.directory, data["cwd"])
+            parsed.cwds.add(cwd)
+        shell[payload.get("toolCallId")] = (data.get("command"), cwd, when)
     if full:
         parsed.items.append(Item("tool", when, tool_summary(name, data), name))
 
@@ -97,7 +101,7 @@ def parse(folder: Path, full: bool = False) -> Parsed:
     parsed.directory = roots[0] if roots else ""
     parsed.cwds.update(roots)
     parsed.add_model(meta.get("modelId"))
-    shell: set = set()
+    shell: dict = {}
     with (folder / "messages.jsonl").open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
@@ -122,7 +126,10 @@ def parse(folder: Path, full: bool = False) -> Parsed:
             elif kind == "tool_result":
                 if payload.get("toolCallId") in shell:
                     content = payload.get("content")
-                    parsed.add_commits(content if isinstance(content, str) else json.dumps(content), when)
+                    output = content if isinstance(content, str) else json.dumps(content)
+                    parsed.add_commits(output, when)
+                    command, cwd, start = shell[payload["toolCallId"]]
+                    artifacts.record(parsed, command, cwd, start, when, output)
             elif kind == "session_metadata" and payload.get("key") == "job":
                 # A command moved to the background reports its output when the job ends.
                 parsed.add_commits(_dict(payload.get("value")).get("result"), when)

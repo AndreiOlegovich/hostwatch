@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hostwatch host helper: lists disks and USB cards, mounts them, and reads the kernel log.
+"""Hostwatch host helper: disks, USB cards, the kernel log, and git branches, worktrees and containers.
 
     python3 agent.py --socket /run/user/1000/hostwatch/agent.sock --state ~/.local/state/hostwatch
 
@@ -27,6 +27,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+from agent_repos import Repositories
 
 LSBLK_COLUMNS = (
     "NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,PARTTYPENAME,MOUNTPOINTS,MODEL,VENDOR,SERIAL,TRAN,RM,RO,FSSIZE,FSUSED,FSAVAIL"
@@ -626,6 +628,7 @@ class Agent:
     def __init__(self, state_dir: Path) -> None:
         self.state = State(state_dir / "cards.json")
         self.log = KernelLog(state_dir / "kernel-history.json")
+        self.repositories = Repositories(state_dir / "artifacts-history.json")
         self.ops = threading.Lock()  # one udisks change at a time
         self.present: set[str] = set()
         self.keep_errors: dict[str, tuple[str, float]] = {}
@@ -897,7 +900,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         agent = self.server.agent
         try:
-            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)) or b"{}")
+            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1 << 20)) or b"{}")
         except ValueError:
             body = None
         if not isinstance(body, dict):
@@ -909,6 +912,10 @@ class Handler(BaseHTTPRequestHandler):
             "/readonly": lambda: agent.set_readonly(text_field(body, "serial"), bool(body.get("readonly"))),
             "/eject": lambda: agent.eject(text_field(body, "serial")),
         }
+        if self.path == "/snapshot":
+            lists = [[v for v in body.get(name) or [] if isinstance(v, str)] for name in ("dirs", "dirty", "tips")]
+            self.answer(lambda: agent.repositories.snapshot(*lists))
+            return
         action = routes.get(self.path)
         self.answer(action and (lambda: {"message": action()}))
 
@@ -960,6 +967,7 @@ def main(argv: list[str] | None = None) -> int:
         os.umask(old)
     threading.Thread(target=agent.watch, daemon=True).start()
     threading.Thread(target=agent.log.load_history, daemon=True).start()
+    threading.Thread(target=agent.repositories.watch, args=(log,), daemon=True).start()
     log(f"listening on {args.socket}")
     server.serve_forever()
     return 0

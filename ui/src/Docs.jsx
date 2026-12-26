@@ -32,6 +32,13 @@ const SOURCES = [
     how: "Mounted read-only; read with git log",
   },
   {
+    page: "Sessions",
+    what: "Branches, worktrees and containers that exist now, and a record of those seen before",
+    where: (home) => `git, docker and ${home}/.local/state/hostwatch/artifacts-history.json`,
+    how: "Read and recorded by the host helper; it changes no repository or container",
+    info: "agent",
+  },
+  {
     page: "Disks",
     what: "Disks, partitions, labels, file systems, sizes and free space",
     where: () => "lsblk",
