@@ -81,7 +81,11 @@ TAKEOVER = re.compile(r"take[- ]?over|hand[- ]?(?:over|off)", re.IGNORECASE)
 ASKS_FOR_ONE = re.compile(
     r"\b(create|prepare|write|print|make|improv\w*)\b[^.\n]{0,40}(take[- ]?over|hand[- ]?(over|off))", re.IGNORECASE
 )
-SECTION = "## Session artifacts"
+# The section's format is defined in ~/.claude/skills/takeover/SKILL.md. A real one names its
+# session; a template or a mention of the heading does not.
+SECTION = re.compile(r"^## Session artifacts[ \t]*\n\s*from-session:[ \t]*(?!<)`?([\w-]+)", re.MULTILINE)
+# File reading tools number their lines.
+LINE_NUMBER = re.compile(r"^[ \t]*\d+(?:\t|→|\| )", re.MULTILINE)
 ANOTHER = "Created at the same time, probably by another session"
 
 
@@ -289,28 +293,48 @@ def record(parsed: Parsed, command: object, cwd: str, start: float | None, end: 
         parsed.events.append(event)
 
 
+def session_artifacts(text: str) -> tuple[str, list[dict[str, str]]] | None:
+    """(writing session, table rows) of a `## Session artifacts` section; None without one."""
+    text = LINE_NUMBER.sub("", text)
+    heading = SECTION.search(text)
+    if not heading:
+        return None
+    rows = []
+    for line in text[heading.end() :].splitlines():
+        if line.startswith("## "):
+            break
+        cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
+        if line.lstrip().startswith("|") and len(cells) >= 6 and cells[0] in ("branch", "worktree", "container"):
+            row = dict(zip(("kind", "name", "where", "created_by", "state", "handover"), cells, strict=False))
+            rows.append({**row, "line": line.strip()})
+    return heading.group(1), rows
+
+
 def record_prompt(parsed: Parsed, text: str, when: float | None) -> None:
     """Keep a message that hands work over from another session."""
-    if when and (SECTION in text or (TAKEOVER.search(text) and not ASKS_FOR_ONE.search(text))):
+    if when and (session_artifacts(text) or (TAKEOVER.search(text) and not ASKS_FOR_ONE.search(text))):
         parsed.handovers.append((when, text))
 
 
 def record_read(parsed: Parsed, path: object, text: str, when: float | None) -> None:
-    """A handover file read after such a message is part of it."""
-    if parsed.handovers and when and isinstance(path, str) and TAKEOVER.search(os.path.basename(path)):
+    """A file the session was pointed to, and that holds a handover, is part of the message."""
+    if not when or not isinstance(path, str) or not path:
+        return
+    name = os.path.basename(path)
+    pointed = session_artifacts(text) and any(name in prompt for prompt in parsed.prompts)
+    if pointed or (parsed.handovers and TAKEOVER.search(name)):
         parsed.handovers.append((when, text))
 
 
-def handed_over(text: str) -> dict[tuple[str, str], str] | None:
-    """The rows of a `## Session artifacts` table marked yours; None when there is no table."""
-    if SECTION not in text:
-        return None
-    rows = {}
-    for line in text.split(SECTION, 1)[1].splitlines():
-        cells = [cell.strip().strip("`") for cell in re.sub(r"^\s*\d+[\t→]", "", line).strip().strip("|").split("|")]
-        if len(cells) >= 6 and cells[0] in ("branch", "worktree", "container") and cells[5] == "yours":
-            rows[(cells[0], cells[1])] = line.strip()
-    return rows
+def handover_directories(parsed: Parsed) -> set[str]:
+    """Repositories that tables name, so that the helper looks at them too."""
+    found = set()
+    for _, text in parsed.handovers:
+        section = session_artifacts(text)
+        for row in section[1] if section else []:
+            if row["kind"] != "container" and row["where"].startswith("/"):
+                found.add(row["where"])
+    return found
 
 
 def mentioned(name: str, text: str) -> str:
@@ -368,7 +392,14 @@ def _under(path: str, roots: set[str]) -> bool:
     return any(path == root or path.startswith(root + "/") for root in roots if root)
 
 
-def assemble(parsed: Parsed, snapshot: dict | None, owned: dict, gap: float, ends: dict | None = None) -> dict:
+def assemble(
+    parsed: Parsed,
+    snapshot: dict | None,
+    owned: dict,
+    gap: float,
+    ends: dict | None = None,
+    sources: dict[str, str] | None = None,
+) -> dict:
     """Everything the session created, recreated or was handed, with its state now."""
     throwaway = [
         {"name": event.name, "time": iso(event.time)} for event in parsed.events if event.action == "throwaway"
@@ -437,6 +468,9 @@ def assemble(parsed: Parsed, snapshot: dict | None, owned: dict, gap: float, end
             if kind == "worktree":
                 state["dirty"] = (now or {}).get("dirty")
         owner = owned.get((kind, name))
+        # A table states who created the item; that holds along a chain of takeovers.
+        if extra.get("creator") in (sources or {}):
+            owner = (0.0, sources[extra["creator"]], extra["creator"])
         entries[key] = {
             "kind": kind,
             "name": name,
@@ -464,11 +498,17 @@ def assemble(parsed: Parsed, snapshot: dict | None, owned: dict, gap: float, end
 
     # 2. What a message handed over.
     for when, text in parsed.handovers:
-        rows = handed_over(text)
-        if rows is not None:
-            for (kind, name), line in rows.items():
-                repo, now, old = find(kind, name)
-                add(kind, name, repo, "inherited", now, old, line=line)
+        section = session_artifacts(text)
+        if section:
+            sender, rows = section
+            for row in rows if sender != parsed.id else []:
+                if row["handover"] != "yours":
+                    continue
+                kind, name = row["kind"], row["name"]
+                where = row["where"] if kind != "container" else ""
+                repo, now, old = find(kind, name, where)
+                creator = row["created_by"]
+                add(kind, name, repo or where, "inherited", now, old, line=row["line"], creator=creator)
             continue
         named: dict[tuple[str, str], str] = {key: "" for key in owned if owned[key][2] != parsed.id}
         for kind, key in [*live, *recorded]:

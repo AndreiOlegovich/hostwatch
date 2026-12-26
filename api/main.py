@@ -146,6 +146,7 @@ def create_app(settings: Settings) -> FastAPI:
         """What the host helper sees now; None without the helper, as the container cannot see Docker."""
         dirs = {cwd for parsed in sessions for cwd in parsed.cwds}
         dirs |= {event.directory for parsed in sessions for event in parsed.events if event.directory}
+        dirs |= {where for parsed in sessions for where in artifacts.handover_directories(parsed)}
         tips = sorted(set(artifacts.branch_tips(sessions).values()))
         body = {"dirs": sorted(dirs), "dirty": dirty, "tips": tips}
         key = tuple(tuple(value) for value in body.values())
@@ -186,8 +187,9 @@ def create_app(settings: Settings) -> FastAPI:
         others = every_session()
         seen = snapshot(others, [])
         owned, ends = artifacts.owners(others), artifacts.branch_tips(others)
+        ids = {p.id: p.source for p in others}
         sessions = [
-            summary(p, commits_of(p), settings.gap, artifacts.assemble(p, seen, owned, settings.gap, ends))
+            summary(p, commits_of(p), settings.gap, artifacts.assemble(p, seen, owned, settings.gap, ends, ids))
             for p in parsed
         ]
         return {"sessions": sessions, "error": None}
@@ -205,10 +207,11 @@ def create_app(settings: Settings) -> FastAPI:
         owned = artifacts.owners(others)
         seen = snapshot(others, [])
         ends = artifacts.branch_tips(others)
-        found = artifacts.assemble(parsed, seen, owned, settings.gap, ends)
+        ids = {p.id: p.source for p in others}
+        found = artifacts.assemble(parsed, seen, owned, settings.gap, ends, ids)
         paths_shown = [item["name"] for item in found["items"] if item["kind"] == "worktree"]
         if paths_shown:
-            found = artifacts.assemble(parsed, snapshot(others, paths_shown), owned, settings.gap, ends)
+            found = artifacts.assemble(parsed, snapshot(others, paths_shown), owned, settings.gap, ends, ids)
         data = summary(parsed, commits, settings.gap, found)
         data["artifacts"] = found
         data.update(

@@ -81,6 +81,8 @@ def _tool(parsed: Parsed, payload: dict, when: float | None, shell: dict, full: 
             cwd = os.path.join(parsed.directory, data["cwd"])
             parsed.cwds.add(cwd)
         shell[payload.get("toolCallId")] = (data.get("command"), cwd, when)
+    if name == "read_file":
+        shell[payload.get("toolCallId")] = ("", str(data.get("path") or ""), None)
     if full:
         parsed.items.append(Item("tool", when, tool_summary(name, data), name))
 
@@ -129,7 +131,11 @@ def parse(folder: Path, full: bool = False) -> Parsed:
                     output = content if isinstance(content, str) else json.dumps(content)
                     parsed.add_commits(output, when)
                     command, cwd, start = shell[payload["toolCallId"]]
-                    artifacts.record(parsed, command, cwd, start, when, output)
+                    if start:
+                        artifacts.record(parsed, command, cwd, start, when, output)
+                    else:
+                        text = content if isinstance(content, str) else output
+                        artifacts.record_read(parsed, cwd, text, when)
             elif kind == "session_metadata" and payload.get("key") == "job":
                 # A command moved to the background reports its output when the job ends.
                 parsed.add_commits(_dict(payload.get("value")).get("result"), when)

@@ -78,6 +78,9 @@ def _tool(parsed: Parsed, part: dict, when: float, full: bool) -> None:
             for block in state.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "text":
                     parsed.add_commits(block.get("text"), when)
+    if name == "read" and isinstance(data, dict):
+        texts = [b.get("text", "") for b in state.get("content") or [] if isinstance(b, dict)]
+        artifacts.record_read(parsed, data.get("path") or data.get("filePath"), "\n".join(map(str, texts)), when)
     if full:
         parsed.items.append(Item("tool", when, tool_summary(name, data), name))
 

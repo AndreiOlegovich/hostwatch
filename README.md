@@ -24,8 +24,9 @@ since it started watching. What was deleted before that, and left no trace in a
 transcript, cannot be listed.
 
 A message that hands work over is read for the names in it. A `## Session artifacts`
-table (kind, name, where, created by, state now, handover) is read exactly: only rows
-marked `yours` count as inherited.
+section with a `from-session` line is read exactly: only rows marked `yours` count as
+inherited. Its format is defined in the `takeover` skill
+(`~/.claude/skills/takeover/SKILL.md`), which is not part of this repository.
 
 ## Requirements
 

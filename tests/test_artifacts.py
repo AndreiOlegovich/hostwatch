@@ -46,15 +46,36 @@ def test_removed_then_run_again_is_recreated() -> None:
     assert events(defensive)[-1] == ("container", "web", "create")
 
 
+TABLE = """## Session artifacts
+from-session: sender
+
+| kind | name | where | created by | state now | handover |
+|---|---|---|---|---|---|
+| worktree | /other/wt | /other/repo | author | not in main, uncommitted | yours |
+| branch | keep-off | /other/repo | author | in main | do-not-touch |
+"""
+
+
 def test_handover_table_takes_only_what_is_yours() -> None:
-    text = (
-        "## Session artifacts\n| kind | name | where | created by | state now | handover |\n"
-        "| branch | mine-now | /repo | x | exists | yours |\n| branch | keep-off | /repo | x | exists | do-not-touch |"
-    )
-    assert list(artifacts.handed_over(text)) == [("branch", "mine-now")]
+    parsed = Parsed(source="claude", id="me", cwds={"/repo"})
+    parsed.prompts.append("read /tasks/brief.md")
+    numbered = "".join(f"{n}\t{line}\n" for n, line in enumerate(TABLE.splitlines(), 1))
+    artifacts.record_read(parsed, "/tasks/brief.md", numbered, 2.0)
+    artifacts.record_read(parsed, "/tasks/unrelated.md", TABLE, 3.0)
+    assert len(parsed.handovers) == 1
+    assert artifacts.handover_directories(parsed) == {"/other/repo"}
+    found = artifacts.assemble(parsed, None, {}, 3600, sources={"author": "claude"})
+    [item] = found["items"]
+    assert (item["name"], item["repo"], item["origin"]) == ("/other/wt", "/other/repo", "inherited")
+    assert item["from_session"] == {"source": "claude", "id": "author"}
+
+
+def test_templates_and_requests_are_not_handovers() -> None:
     parsed = Parsed(source="claude", id="me")
     artifacts.record_prompt(parsed, "create a takeover message for another claude", 1.0)
+    artifacts.record_prompt(parsed, "## Session artifacts\nfrom-session: <id of the session>\n", 2.0)
     assert parsed.handovers == []
+    assert artifacts.session_artifacts("## Session artifacts\nfrom-session: x\n\nnone\n") == ("x", [])
 
 
 def test_deleted_worktree_is_judged_by_its_branch() -> None:
